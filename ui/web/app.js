@@ -14,7 +14,7 @@ let resetSoundUntil = 0;
 let lastStats = null;
 // S4 时间戳开关(纯前端显示层;localStorage 记忆,与字号/主题同模式)
 let tsOn = false;
-// S7 行数上限:以 stats.cap(服务端当前生效上限,可经「行数上限」调整)为准,
+// S7 行数上限:以 stats.cap(服务端当前生效上限,可经「接收缓冲行」调整)为准,
 // 初始值仅是首拍到站前的 trim 兜底(与服务端默认值一致)
 let rowCap = 5000;
 

@@ -57,14 +57,14 @@
           <button type="button" id="open-logs" title="打开保存导出日志的应用目录">日志文件夹</button>
         </div>
         <div class="aframe-row">
+          <label class="check" for="max-rows">接收缓冲行</label>
+          <input type="text" id="max-rows" value="5000" aria-label="接收缓冲行数上限">
+          <span class="unit">行</span>
+        </div>
+        <div class="aframe-row">
           <label class="check"><input type="checkbox" id="auto-frame" checked> 自动断帧</label>
           <input type="text" id="frame-timeout" value="20" aria-label="断帧间隔毫秒">
           <span class="unit">ms</span>
-        </div>
-        <div class="aframe-row">
-          <label class="check" for="max-rows">行数上限</label>
-          <input type="text" id="max-rows" value="5000" aria-label="日志保留行数上限">
-          <span class="unit">行</span>
         </div>
         <div class="power-row">
           <label class="check"><input type="checkbox" id="auto-scroll" checked> 自动滚动</label>
