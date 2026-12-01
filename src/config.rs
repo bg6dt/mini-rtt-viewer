@@ -7,7 +7,7 @@
 //!   进程退出(关窗强退 / Ctrl-C)不做退出补写,最后 ≤500ms 的改动可能不落盘
 //!   (web.rs 与 gui.rs 模块头「跳过的清理与副作用」均有说明)
 
-use crate::log_model::DEFAULT_FRAME_TIMEOUT_MS;
+use crate::log_model::{DEFAULT_FRAME_TIMEOUT_MS, MAX_LOG_ROWS};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -68,6 +68,9 @@ pub struct StoredPrefs {
     pub timer_hex: bool,
     /// 搜索正则开关(false = 字面量匹配)
     pub search_regex: bool,
+    /// 日志保留行数上限(默认 5000;范围见 log_model::MIN_LOG_ROWS /
+    /// MAX_LOG_ROWS_LIMIT,归一化由 clamp_max_rows 完成)
+    pub max_rows: i32,
     /// 数据采集后端 id(当前正式程序仅 "jlink")。可用列表校验/回落在
     /// web.rs serve() 完成,旧值不会阻止启动。
     pub backend: String,
@@ -106,6 +109,7 @@ impl Default for StoredPrefs {
             timer_text: String::new(),
             timer_hex: false,
             search_regex: false,
+            max_rows: MAX_LOG_ROWS as i32,
             backend: crate::backend::BACKEND_JLINK.into(),
             update_last_check_unix: 0,
         }
@@ -221,6 +225,7 @@ mod tests {
             timer_text: "41 42".into(),
             timer_hex: true,
             search_regex: true,
+            max_rows: 2000,
             backend: "legacy-backend".into(),
             update_last_check_unix: 1_700_000_000,
         };

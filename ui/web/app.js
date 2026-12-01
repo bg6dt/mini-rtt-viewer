@@ -14,9 +14,9 @@ let resetSoundUntil = 0;
 let lastStats = null;
 // S4 时间戳开关(纯前端显示层;localStorage 记忆,与字号/主题同模式)
 let tsOn = false;
-// S7 行数上限:以 stats.cap(服务端 MAX_LOG_ROWS)为准,初始值仅是
-// 首拍到站前的 trim 兜底(与服务端当前常量一致)
-let rowCap = 500;
+// S7 行数上限:以 stats.cap(服务端当前生效上限,可经「行数上限」调整)为准,
+// 初始值仅是首拍到站前的 trim 兜底(与服务端默认值一致)
+let rowCap = 5000;
 
 // 纯显示偏好本地恢复；连接、接收和发送设置只由服务端 /api/prefs 恢复。
 (function restoreDisplayPrefs() {
@@ -46,7 +46,7 @@ function appendRow(row, live) {
 }
 function trim() {
   const removed = [];
-  // 上限与行数显示同源:stats.cap(服务端 MAX_LOG_ROWS),不另行硬编码
+  // 上限与行数显示同源:stats.cap(服务端当前生效上限),不另行硬编码
   while (log.children.length > rowCap) { removed.push(log.firstChild); log.removeChild(log.firstChild); }
   if (removed.length) search.onRowsRemoved(removed);
 }
@@ -329,6 +329,14 @@ $('frame-timeout').addEventListener('change', e => {
   e.target.value = String(v);
   postSettings({ frameTimeout: v });
 });
+// 行数上限(FR-32):前端先夹 100-20000,服务端再夹一次兜底(负数 400)
+$('max-rows').addEventListener('change', e => {
+  let v = parseInt(e.target.value, 10);
+  if (isNaN(v)) v = 5000;
+  v = Math.min(20000, Math.max(100, v));
+  e.target.value = String(v);
+  postSettings({ maxRows: v });
+});
 function postSettings(patch) {
   return postJson('/api/settings', patch).then(() => playSound('setting'));
 }
@@ -517,6 +525,7 @@ getJson('/api/prefs').then(p => {
   $('channel').selectedIndex = Math.min(p.channel, $('channel').length - 1);
   $('rx-ending').value = String(p.rxEnding);
   $('frame-timeout').value = p.frameTimeout;
+  if (p.maxRows != null) $('max-rows').value = p.maxRows;
   $('encoding').value = String(p.encodingIndex);
   $('hex-rx').checked = !!p.hexRx;
   $('auto-frame').checked = !!p.autoFrame;

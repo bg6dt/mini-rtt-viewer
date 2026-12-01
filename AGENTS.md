@@ -26,7 +26,7 @@ UI/CLI/注册表。**旧 Slint 前端已退役**,
   LogPump → broadcast;500ms 统计节流 + 偏好快照落盘 + 定时发送
 - `rtt.rs`:JLink worker 线程,`connect_target`(连接序列)+ `rtt_read_loop`
   (5ms 轮询 + 断帧判定 + 字符集/HEX 热切换);`jlink_dll.rs`:FFI
-- `log_model.rs`:纯逻辑日志泵(断行/ANSI/512 兜底/500 行上限),可单测
+- `log_model.rs`:纯逻辑日志泵(断行/ANSI/512 兜底/可调行数上限(默认 5000)),可单测
 - `update.rs`:固定 GitHub Release 配置、版本/资产选择、更新状态机、校验安装与
   24 小时自动检查节流;Web API 在 `web/api.rs`,关于窗口交互在 `ui/web/dialogs.js`
 - `config.rs` 偏好持久化(含 `backend` 与自动检查时间戳)/ `device_db.rs` 设备库后台枚举
@@ -231,8 +231,8 @@ textContent,**禁止 innerHTML 拼接**(即使做了 `"` 转义也不行)。
 ## 已知未修(用户知情,勿"顺手修")
 
 1. 底边空隙/键盘滚动:旧 Slint 版遗留条目,Web 版不适用(浏览器原生滚动)
-2. 设备极高速率下偶发合批(虚拟化渲染是独立大工程;Web 版 500 行上限 +
-   10ms 泵粒度下同样存在)
+2. 设备极高速率下偶发合批(虚拟化渲染是独立大工程;Web 版行数上限(默认
+   5000,可调) + 10ms 泵粒度下同样存在)
 3. worker 退出瞬间的发送静默丢失(尽力而为语义,登记接受)
 4. 字符集热切换丢弃解码器 pending 半字节(切错时机丢 1 字符;按新编码解释
    旧残留同样错,审计 R3 判"登记不修")

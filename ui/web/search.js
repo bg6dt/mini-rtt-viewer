@@ -13,7 +13,7 @@ function compileSearch(query, useRegex, caseSensitive) {
 
 export function createSearch({ log, postSettings, timestamps }) {
   // ===== VS Code 式日志搜索(P0)=====
-  // 数据源:#log 已渲染行文本(≤500,与服务端 MAX_LOG_ROWS 一致;被裁剪即不可搜);按行匹配,不跨行。
+  // 数据源:#log 已渲染行文本(≤服务端当前上限,默认 5000;被裁剪即不可搜);按行匹配,不跨行。
   // 词级高亮按 runs 重建保留 ANSI span;命中上限 2000 封顶;高亮重绘 rAF 批量提交。
   const sBar = $('search-bar'), sInput = $('s-input'), sCount = $('s-count');
   const sPrev = $('s-prev'), sNext = $('s-next'), sClose = $('s-close');
@@ -126,7 +126,7 @@ export function createSearch({ log, postSettings, timestamps }) {
     matches = []; sCur = -1; capped = false; sPending.clear();
     updateCount();
   }
-  // 行被 DOM 裁剪(>500,与服务端 MAX_LOG_ROWS 对齐):摘除其命中(命中序与行序一致 → 被裁行命中构成前缀);
+  // 行被 DOM 裁剪(>服务端当前上限,默认 5000):摘除其命中(命中序与行序一致 → 被裁行命中构成前缀);
   // 当前命中所在行被裁 → 推进至下一存活命中(不滚动)
   function onRowsRemoved(els) {
     if (!matches.length) return;

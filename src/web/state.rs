@@ -49,6 +49,8 @@ pub(crate) struct Shared {
     /// 启动时读到的完整偏好底版:桌面专用字段原样保留写回,不丢失旧值
     pub(crate) prefs_base: StoredPrefs,
     pub(crate) auto_frame: AtomicBool,
+    /// 日志保留行数上限(运行期可调;/api/settings 写入,tick 同步进 LogPump)
+    pub(crate) max_rows: AtomicUsize,
     pub(crate) search_regex: AtomicBool,
     pub(crate) chip_name: Mutex<String>,
     pub(crate) iface_index: Mutex<i32>,
@@ -216,6 +218,7 @@ pub(crate) fn snapshot_prefs(s: &Shared) -> StoredPrefs {
     p.channel = *s.channel.lock().unwrap() as i32;
     p.rx_ending = *s.rx_ending.lock().unwrap();
     p.auto_frame = s.auto_frame.load(Ordering::Relaxed);
+    p.max_rows = s.max_rows.load(Ordering::Relaxed) as i32;
     p.frame_timeout = s.frame_timeout_ms.load(Ordering::Relaxed).to_string();
     p.encoding_index = s.encoding_index.load(Ordering::Relaxed) as i32;
     p.hex_rx = s.hex_rx.load(Ordering::Relaxed);

@@ -30,6 +30,8 @@
 //! - POST /api/settings    逐字段可选(camelCase):rxEnding / frameTimeout /
 //!   encodingIndex / hexRx / autoFrame / searchRegex / sendEnding / hexSend /
 //!   keepAwake(FR-24:连接采集时保持系统与显示器常亮)/
+//!   maxRows(FR-32:日志保留行数上限,服务端夹到 100-20000,负数 400;立即裁剪
+//!   已上屏行,无新行时也发空 rows 事件同步前端 DOM)/
 //!   chip / ifaceIndex / speedIndex / channel(连接设置组持久化,F1)/
 //!   backend(阶段二切数据源:不在可用列表的 id → 400;连接态判据
 //!   shared.connected → 409「断开后才能切换后端」;成功写偏好并切换)
@@ -56,7 +58,7 @@
 //!   {type:"state"/"device"/"power"/"progress"/"names"/"jlinks"/"stats"}
 //!
 //! /api/prefs 返回:{chip, ifaceIndex, speedIndex, channel, rxEnding, frameTimeout,
-//! encodingIndex, hexRx, autoFrame, searchRegex, timerOn, timerIntervalSec,
+//! encodingIndex, hexRx, autoFrame, maxRows, searchRegex, timerOn, timerIntervalSec,
 //! timerText, timerHex, sendEnding, hexSend, keepAwake, backend}
 //!
 //! 偏好持久化(与桌面版同模式):`%APPDATA%/MiniRttViewer/prefs.json`(环境变量
@@ -84,7 +86,7 @@ use crate::backend::{
     self, ConnectParams, DeviceInfo, Host, RttBackend, SessionHandle, WorkerCmd, WorkerMsg,
 };
 use crate::config::{self, StoredPrefs};
-use crate::log_model::{LogPump, DEFAULT_FRAME_TIMEOUT_MS, FLUSH_MS, MAX_LOG_ROWS};
+use crate::log_model::{clamp_max_rows, LogPump, DEFAULT_FRAME_TIMEOUT_MS, FLUSH_MS};
 use crate::rtt::SPEEDS_KHZ;
 use crate::update::{self, UpdateManager, UpdatePhase, UpdateStatus};
 use axum::{
@@ -103,7 +105,7 @@ use std::{
     net::SocketAddr,
     path::PathBuf,
     sync::{
-        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering},
         mpsc, Arc, Mutex,
     },
     time::{Duration, Instant},
@@ -320,7 +322,7 @@ async fn serve(
     // saved 的字段随后被逐个 move/partial move,先取出共享原子的初值
     let jlink_serial_init = saved.jlink_serial;
     let shared = Arc::new(Shared {
-        pump: Mutex::new(LogPump::default()),
+        pump: Mutex::new(LogPump::new(clamp_max_rows(saved.max_rows as i64))),
         rx_ending: Mutex::new(saved.rx_ending.clamp(0, 4)),
         tx_bytes: AtomicU64::new(0),
         rx_bytes: AtomicU64::new(0),
@@ -344,6 +346,7 @@ async fn serve(
         backends_available: backends_available.clone(),
         prefs_base: saved.clone(),
         auto_frame: AtomicBool::new(saved.auto_frame),
+        max_rows: AtomicUsize::new(clamp_max_rows(saved.max_rows as i64)),
         search_regex: AtomicBool::new(saved.search_regex),
         // 上次连接参数从偏好底版恢复(chip 为空 = 从未连接 → reconnect 复位
         // 409);必须在 saved.chip_name 被 move 之前借用

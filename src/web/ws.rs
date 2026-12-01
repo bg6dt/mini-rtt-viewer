@@ -37,8 +37,9 @@ pub(crate) enum WsEvent<'a> {
     #[serde(rename = "jlinks")]
     JLinks { list: Vec<JLinkEntry> },
     /// 统计 {"type":"stats","rx":N,"tx":N,"rows":N,"sessionSec":N,"cap":N}——
-    /// sessionSec=当前连接会话秒(断开为 0);cap=服务端行数上限(MAX_LOG_ROWS,
-    /// 底栏「n / 500 行」口径单点:前端不硬编码,以本字段为准)。
+    /// sessionSec=当前连接会话秒(断开为 0);cap=服务端**当前生效**的行数上限
+    /// (LogPump::max_rows,可经 settings.maxRows 调整,默认 MAX_LOG_ROWS;
+    /// 底栏「n / cap 行」口径单点:前端不硬编码,以本字段为准)。
     /// 注意:容器 rename_all="camelCase" 只改写**变体名**,不变体字段——首个
     /// 多词字段必须显式 rename(线格式测试已锁),别再假设字段名自动转驼峰
     Stats {
@@ -74,7 +75,7 @@ pub(crate) async fn ws_handler(
 }
 
 /// WS 会话:初次全量快照 + 订阅事件流;Lagged 自动重同步。
-/// 重同步限流(审计 P2):慢消费者持续 Lagged 时,若每次都无条件发 500 行
+/// 重同步限流(审计 P2):慢消费者持续 Lagged 时,若每次都无条件发全量行
 /// 快照,会形成「Lagged → 全量快照 → 又 Lagged」的重同步风暴(持泵锁全量
 /// 克隆+序列化,反噬数据泵节奏)。短窗内重同步过频即断开,由客户端重连取
 /// 新快照——重连粒度的循环替代每条消息粒度的风暴。

@@ -70,6 +70,9 @@ pub(crate) struct SettingsReq {
     pub(crate) hex_rx: Option<bool>,
     #[serde(default)]
     pub(crate) auto_frame: Option<bool>,
+    /// 日志保留行数上限(服务端夹到 100-20000;负数 400)
+    #[serde(default)]
+    pub(crate) max_rows: Option<i32>,
     #[serde(default)]
     pub(crate) search_regex: Option<bool>,
     /// 发送行尾 0=CRLF 1=LF 2=CR 3=无(UI 习惯记忆)
@@ -343,6 +346,7 @@ pub(crate) async fn api_prefs(State(shared): State<Arc<Shared>>) -> Json<serde_j
         "encodingIndex": shared.encoding_index.load(Ordering::Relaxed) as i32,
         "hexRx": shared.hex_rx.load(Ordering::Relaxed),
         "autoFrame": shared.auto_frame.load(Ordering::Relaxed),
+        "maxRows": shared.max_rows.load(Ordering::Relaxed) as i32,
         "searchRegex": shared.search_regex.load(Ordering::Relaxed),
         "timerOn": shared.timer_on.load(Ordering::Relaxed),
         "timerIntervalSec": *shared.timer_interval.lock().unwrap(),
@@ -637,6 +641,7 @@ pub(crate) async fn api_settings(
         (req.send_ending, "sendEnding"),
         (req.iface_index, "ifaceIndex"),
         (req.speed_index, "speedIndex"),
+        (req.max_rows, "maxRows"),
     ] {
         if value.is_some_and(|v| v < 0) {
             return (StatusCode::BAD_REQUEST, format!("{name} 不能为负数")).into_response();
@@ -677,6 +682,11 @@ pub(crate) async fn api_settings(
     }
     if let Some(v) = req.auto_frame {
         shared.auto_frame.store(v, Ordering::Relaxed);
+    }
+    if let Some(v) = req.max_rows {
+        shared
+            .max_rows
+            .store(clamp_max_rows(v as i64), Ordering::Relaxed);
     }
     if let Some(v) = req.search_regex {
         shared.search_regex.store(v, Ordering::Relaxed);

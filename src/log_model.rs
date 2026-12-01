@@ -5,7 +5,8 @@
 //! 1. 逐条取 worker 消息,调用 [`LogPump::absorb_text`] / [`LogPump::absorb_frame_end`]
 //! 2. 调 [`LogPump::enforce_line_cap`] 兜底超长行
 //! 3. 调 [`LogPump::take_new_rows`] 拿**增量**新行,经 WS rows 事件推给前端
-//!    (前端 #log 逐行 append,超 [`MAX_LOG_ROWS`] 由前端从头部裁剪 DOM 行)
+//!    (前端 #log 逐行 append,超当前生效上限 [`LogPump::max_rows`] 由前端从
+//!    头部裁剪 DOM 行)
 
 use crate::ansi::{AnsiLines, Run};
 
@@ -18,9 +19,22 @@ pub const FLUSH_MS: u64 = 10;
 pub const DEFAULT_FRAME_TIMEOUT_MS: u32 = 20;
 /// 单行硬上限兜底(超长帧/关闭断行时的无换行流)
 pub const MAX_LINE_CHARS: usize = 512;
-/// 日志行数上限(超限丢最旧行;经 stats.cap 事件下发给前端,前端裁剪 DOM 行
-/// 与服务端同一真源)
-pub const MAX_LOG_ROWS: usize = 500;
+/// 日志行数上限默认值(超限丢最旧行;经 stats.cap 事件下发给前端,前端裁剪
+/// DOM 行与服务端同一真源)。可经 /api/settings 的 maxRows 运行期调整,实际
+/// 生效值保存在 [`LogPump::max_rows`]
+pub const MAX_LOG_ROWS: usize = 5000;
+/// 行数上限可调下界
+pub const MIN_LOG_ROWS: usize = 100;
+/// 行数上限可调上界:再大则前端搜索(全量扫描 DOM)与 Lagged 重同步的全量
+/// 快照成本明显上升;要存几万行应走「导出到日志文件」而不是加大内存窗口
+pub const MAX_LOG_ROWS_LIMIT: usize = 20000;
+
+/// 行数上限归一化(唯一口径):过小/过大一律夹到 [`MIN_LOG_ROWS`,
+/// [`MAX_LOG_ROWS_LIMIT`]。负数由调用方返回 400(审计 P2:不静默夹),
+/// 本函数只处理已通过校验的值与磁盘上的旧值
+pub fn clamp_max_rows(v: i64) -> usize {
+    v.clamp(MIN_LOG_ROWS as i64, MAX_LOG_ROWS_LIMIT as i64) as usize
+}
 
 /// 按接收行尾模式切行:0=自动(\n 断行、吞 \r) 1=CRLF 2=LF 3=CR 4=无(不断行)。
 /// 切出的行内容**一律不含行尾符**——行尾模式只决定"在哪断行",不改变内容。
@@ -41,13 +55,12 @@ fn split_lines(p: &mut String, rx_ending: i32, out: &mut Vec<String>) {
 }
 
 /// 日志泵状态(web.rs 数据泵线程与 API handlers 共享,经 Mutex)
-#[derive(Default)]
 pub struct LogPump {
     /// 半行缓冲:等待换行符/帧结束/兜底上限的未完成行
     pending: String,
     /// 已切出的完整行(含 ANSI 转义原样)
     new_lines: Vec<String>,
-    /// 展示用带色行(全量,超出 [`MAX_LOG_ROWS`] 丢最旧)
+    /// 展示用带色行(全量,超出 `self.max_rows` 丢最旧)
     rows: Vec<Vec<Run>>,
     /// 固定色整行(会话标记/发送回显):与数据行同队列上屏、同上限裁剪
     marks: Vec<Vec<Run>>,
@@ -57,9 +70,53 @@ pub struct LogPump {
     ansi: AnsiLines,
     /// 暂停接收:置位后新数据直接丢弃(不进日志、不占缓冲)
     pub paused: bool,
+    /// 日志保留行数上限(运行期可调,见 [`Self::set_max_rows`])
+    max_rows: usize,
+}
+
+impl Default for LogPump {
+    /// 手写而非 derive:加了 max_rows 字段后 derive 会给出 0(上限 0 =
+    /// 一行都留不住),必须回落默认上限
+    fn default() -> Self {
+        Self::new(MAX_LOG_ROWS)
+    }
 }
 
 impl LogPump {
+    pub fn new(max_rows: usize) -> Self {
+        Self {
+            pending: String::new(),
+            new_lines: Vec::new(),
+            rows: Vec::new(),
+            marks: Vec::new(),
+            dropped: 0,
+            ansi: AnsiLines::default(),
+            paused: false,
+            max_rows,
+        }
+    }
+
+    /// 调整保留行数上限(运行期热生效):**立即**按新上限裁剪并计入 dropped。
+    /// 不能只改数字等下一次 take_new_rows——空闲时没有新行,那条早返回路径
+    /// 会让调小前的超大窗口一直留着,UI 上完全看不到变化
+    pub fn set_max_rows(&mut self, max_rows: usize) {
+        self.max_rows = max_rows;
+        self.trim_to_cap();
+    }
+
+    /// 当前生效的行数上限(经 stats.cap 下发前端的单一真源)
+    pub fn max_rows(&self) -> usize {
+        self.max_rows
+    }
+
+    fn trim_to_cap(&mut self) {
+        if self.rows.len() > self.max_rows {
+            let drop = self.rows.len() - self.max_rows;
+            self.rows.drain(..drop);
+            self.dropped += drop;
+        }
+    }
+
     /// 消化一段文本数据(Log 横幅 / RTT 读块),按接收行尾模式切出完整行
     pub fn absorb_text(&mut self, text: &str, rx_ending: i32) {
         self.pending.push_str(text);
@@ -109,7 +166,7 @@ impl LogPump {
 
     /// 插入一条固定颜色的整行(会话标记/发送回显)。绕过 ANSI 解析——
     /// 不污染设备流的颜色状态;与数据行同队列,由下一次 [`Self::take_new_rows`]
-    /// 增量上屏,同样受 [`MAX_LOG_ROWS`] 裁剪。暂停接收不影响标记(标记是
+    /// 增量上屏,同样受 `self.max_rows` 裁剪。暂停接收不影响标记(标记是
     /// 用户/应用动作,不是设备数据)。
     pub fn push_colored_line(&mut self, text: &str, fg: (u8, u8, u8)) {
         self.marks.push(vec![Run {
@@ -119,7 +176,7 @@ impl LogPump {
     }
 
     /// 把已切出的行经 ANSI 解析转为带色行;有新行返回它们(增量上屏)。
-    /// 超出 [`MAX_LOG_ROWS`] 时丢最旧行,返回值仍只含**本次新增**的行。
+    /// 超出 `self.max_rows` 时丢最旧行,返回值仍只含**本次新增**的行。
     pub fn take_new_rows(&mut self) -> Option<Vec<Vec<Run>>> {
         if self.new_lines.is_empty() && self.marks.is_empty() {
             return None;
@@ -129,11 +186,7 @@ impl LogPump {
             fresh.push(self.ansi.feed_line(&l));
         }
         self.rows.extend(fresh.iter().cloned());
-        if self.rows.len() > MAX_LOG_ROWS {
-            let drop = self.rows.len() - MAX_LOG_ROWS;
-            self.rows.drain(..drop);
-            self.dropped += drop;
-        }
+        self.trim_to_cap();
         Some(fresh)
     }
 
@@ -387,6 +440,46 @@ mod tests {
         assert!(pump.take_new_rows().is_some());
         pump.clear();
         assert!(pump.take_new_rows().is_none());
+    }
+
+    #[test]
+    fn set_max_rows_trims_immediately_without_new_rows() {
+        // 调小上限时若没有新行到达,也必须立刻裁剪并计入 dropped
+        // (否则空闲态下超大窗口一直留着,前端 DOM 也不收敛)。
+        // 用显式上限构造,断言不随 MAX_LOG_ROWS 默认值漂移
+        let mut pump = LogPump::new(500);
+        for i in 0..600 {
+            pump.absorb_text(&format!("line{i}\n"), 0);
+            pump.enforce_line_cap();
+        }
+        assert!(pump.take_new_rows().is_some());
+        assert_eq!(pump.rows_len(), 500);
+        let _ = pump.take_dropped(); // 清掉历史计数
+        pump.set_max_rows(200);
+        assert_eq!(pump.rows_len(), 200);
+        assert_eq!(pump.take_dropped(), 300);
+        assert_eq!(pump.max_rows(), 200);
+    }
+
+    #[test]
+    fn default_pump_uses_max_log_rows_as_cap() {
+        // 手写 Default 必须回落默认上限(derive 会给 0 = 一行都留不住)
+        let mut pump = LogPump::default();
+        assert_eq!(pump.max_rows(), MAX_LOG_ROWS);
+        for i in 0..(MAX_LOG_ROWS + 3) {
+            pump.absorb_text(&format!("line{i}\n"), 0);
+            pump.enforce_line_cap();
+        }
+        assert!(pump.take_new_rows().is_some());
+        assert_eq!(pump.rows_len(), MAX_LOG_ROWS);
+    }
+
+    #[test]
+    fn clamp_max_rows_clamps_both_ends() {
+        assert_eq!(clamp_max_rows(0), MIN_LOG_ROWS);
+        assert_eq!(clamp_max_rows(-5), MIN_LOG_ROWS);
+        assert_eq!(clamp_max_rows(1000), 1000);
+        assert_eq!(clamp_max_rows(999_999), MAX_LOG_ROWS_LIMIT);
     }
 
     #[test]

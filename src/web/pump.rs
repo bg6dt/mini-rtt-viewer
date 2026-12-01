@@ -91,7 +91,11 @@ pub(crate) fn tick_loop(shared: Arc<Shared>, msg_rx: mpsc::Receiver<WorkerMsg>) 
         // FLUSH_MS),仅首个 tick 提前
         let rx_ending = *shared.rx_ending.lock().unwrap();
         let auto_frame = shared.auto_frame.load(Ordering::Relaxed);
+        let max_rows = shared.max_rows.load(Ordering::Relaxed);
         let mut pump = shared.pump.lock().unwrap();
+        // 运行期上限热生效:set_max_rows 内部立即裁剪(空闲无新行时也要裁,
+        // 否则调小上限后看不到任何变化)
+        pump.set_max_rows(max_rows);
         loop {
             match msg_rx.try_recv() {
                 Ok(WorkerMsg::Block { text, raw_len }) => {
@@ -218,14 +222,19 @@ pub(crate) fn tick_loop(shared: Arc<Shared>, msg_rx: mpsc::Receiver<WorkerMsg>) 
         }
         pump.enforce_line_cap();
         let dropped = pump.take_dropped();
-        if let Some(rows) = pump.take_new_rows() {
+        let fresh = pump.take_new_rows();
+        // 有新行、或仅因调小上限而裁剪(无新行)时都要发 rows 事件:后者若把
+        // dropped 静默丢弃,前端 DOM 里被裁掉的行永远不删。空 rows 前端已兼容
+        if fresh.is_some() || dropped > 0 {
             let seq = shared.seq.fetch_add(1, Ordering::Relaxed) + 1;
+            let none: Vec<Vec<ansi::Run>> = Vec::new();
+            let rows = rows_view(fresh.as_ref().unwrap_or(&none));
             broadcast_event(
                 &shared,
                 WsEvent::Rows {
                     seq,
                     dropped,
-                    rows: &rows_view(&rows),
+                    rows: &rows,
                 },
             );
         }
@@ -238,14 +247,18 @@ pub(crate) fn tick_loop(shared: Arc<Shared>, msg_rx: mpsc::Receiver<WorkerMsg>) 
                 .unwrap()
                 .map(|t| t.elapsed().as_secs())
                 .unwrap_or(0);
+            let (rows_now, cap_now) = {
+                let p = shared.pump.lock().unwrap();
+                (p.rows_len(), p.max_rows())
+            };
             broadcast_event(
                 &shared,
                 WsEvent::Stats {
                     rx: shared.rx_bytes.load(Ordering::Relaxed),
                     tx: shared.tx_bytes.load(Ordering::Relaxed),
-                    rows: shared.pump.lock().unwrap().rows_len(),
+                    rows: rows_now,
                     session_sec,
-                    cap: MAX_LOG_ROWS,
+                    cap: cap_now,
                 },
             );
             // 偏好自动保存:与上次落盘快照不同才原子写(单文件几 KB,未连接态也保存)
