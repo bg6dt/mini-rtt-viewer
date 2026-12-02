@@ -84,6 +84,7 @@ def wait_http(port: int, proc: subprocess.Popen, timeout: float = READY_TIMEOUT)
 
 
 def shutdown(proc: subprocess.Popen) -> tuple[str, str]:
+    """收掉一个**本应仍在运行**的实例(占端口的 holder、已就绪的 second)。"""
     proc.terminate()
     try:
         out, err = proc.communicate(timeout=10)
@@ -93,23 +94,46 @@ def shutdown(proc: subprocess.Popen) -> tuple[str, str]:
     return out or "", err or ""
 
 
+def wait_exit(
+    proc: subprocess.Popen, timeout: float = READY_TIMEOUT
+) -> tuple[int, str, str]:
+    """等一个**应当自行退出**的进程跑完,再取回 (退出码, stdout, stderr)。
+
+    这里绝不能用 shutdown():Windows 上 Popen 返回只表示进程已创建,此刻
+    terminate() 会在子进程还没来得及打印诊断之前就把它杀掉,拿到的输出必然
+    是空的(CI 上实测 stdout='' stderr='' 就是这么来的;而同文件里先等
+    wait_http 就绪再 shutdown 的用例拿得到输出,恰好印证)。超时(说明它没按
+    预期退出,例如竟然绑定成功并开始服务)才强杀,并以失败收场而不是干等。
+    """
+    try:
+        out, err = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        try:
+            proc.communicate(timeout=5)
+        except subprocess.TimeoutExpired:
+            pass
+        raise AssertionError(f"进程未按预期自行退出(pid={proc.pid})") from None
+    return proc.returncode, out or "", err or ""
+
+
 def test_fr23_explicit_port_is_fixed(tmp_path):
     """显式 --port 即契约:被占用必须报错退出,绝不静默换到别的端口。"""
     if not port_is_free(EXPLICIT_PORT):
         pytest.skip(f"{EXPLICIT_PORT} 已被本机其他程序占用")
 
     holder = spawn(tmp_path / "a", ["--port", str(EXPLICIT_PORT)])
-    loser = None
     try:
         assert wait_http(EXPLICIT_PORT, holder), "占用端口的实例未就绪"
-        # 同端口的第二个实例:显式指定 → 占用即失败(非零退出 + 提示)
+        # 同端口的第二个实例:显式指定 → 占用即失败(非零退出 + 提示)。
+        # 它会**自行退出**,所以必须用 wait_exit 等它跑完再取输出:spawn 后
+        # 立刻 terminate 会抢在它打印诊断之前把它杀掉,stdout/stderr 恒为空
+        # (CI 首跑即踩到)。wait_exit 超时会强杀并断言失败,不留活口。
         loser = spawn(tmp_path / "b", ["--port", str(EXPLICIT_PORT)])
-        out, err = shutdown(loser)
-        loser = None
+        code, out, err = wait_exit(loser)
         assert "已有实例" in out + err, f"应提示端口已被占用:stdout={out!r} stderr={err!r}"
+        assert code != 0, f"端口被占用应以非零码退出,实测 {code}"
     finally:
-        if loser is not None:
-            shutdown(loser)
         shutdown(holder)
 
 

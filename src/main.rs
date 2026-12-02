@@ -230,13 +230,12 @@ mod tests {
         // 未给 --port(双击场景)= 允许自动换端口;给了 = 固定,占用即失败
         assert!(!parse_args(&[]).unwrap().port_explicit);
         assert!(!parse_args(&["--no-window".into()]).unwrap().port_explicit);
-        assert!(parse_args(&["--port".into(), "8686".into()])
-            .unwrap()
-            .port_explicit);
-        // 与默认值相同的显式端口也算显式:用户写了就按用户写的办
-        assert!(parse_args(&["--port".into(), "8686".into()])
-            .unwrap()
-            .port_explicit);
         assert_eq!(parse_args(&[]).unwrap().port, 8686);
+        // 与默认值相同的显式端口也算显式:用户写了就按用户写的办
+        assert!(
+            parse_args(&["--port".into(), "8686".into()])
+                .unwrap()
+                .port_explicit
+        );
     }
 }
