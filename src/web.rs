@@ -73,7 +73,9 @@
 //! 每次现扫(拖入即生效,零注册),CSS 经 `/api/theme-css/{id}` 服务——路径只
 //! 来自本机扫描列表,不拼用户输入,无穿越面。
 //!
-//! 单实例:端口即互斥——bind AddrInUse 时提示已有实例并以非零码退出。
+//! 单实例:端口即互斥——bind AddrInUse 时按「已有实例」报错。例外:未显式
+//! 指定 --port(双击场景)时向后试至多 [`PORT_AUTOBUMP_TRIES`] 个端口,让
+//! 多开落在 8687/8688…;显式 --port 恒为占用即失败(端口是调用方契约)。
 //!
 //! 装配形态(SerialHub 同构整合要点,gui.rs 模块头另有细则):
 //! - 纯服务(`--no-window`):`run()` 在调用线程建 tokio runtime 阻塞跑;
@@ -158,6 +160,29 @@ const BUILTIN_THEME_IDS: [&str; 7] = [
     "laboratory",
 ];
 
+/// 未显式指定 --port 时,默认端口被占后向后连续试几个(含起始端口本身共
+/// 这么多)。只覆盖「双击多开」这一种场景:试满 [`PORT_AUTOBUMP_TRIES`] 个
+/// 仍全被占才按「已有实例」报错退出。上界刻意压小——默认端口段(8686…)
+/// 被占用太多会开始吃掉别的服务常用端口,而真要多开的是少数。
+pub const PORT_AUTOBUMP_TRIES: u16 = 10;
+
+/// 端口已被占用时的「换下一个端口再 bind」判定(纯函数,便于单测):
+/// `autobump=false`(显式 --port)恒 None = 占用即失败;`autobump=true` 时从
+/// 起始端口 `start` 向后至多 [`PORT_AUTOBUMP_TRIES`] 个(含 start 本身),
+/// 试满或到 u16 上界(65535,不绕回)返回 None,由调用方按「已有实例」报错。
+fn next_port_candidate(autobump: bool, start: u16, current: u16) -> Option<u16> {
+    if !autobump {
+        return None;
+    }
+    // saturating:start/current 均来自 CLI 校验过的 1-65535,但调用方若传
+    // start=0、current=65535,`65535 - 0 + 1` 会溢出 u16 → 用饱和加法兜住
+    let used = current.checked_sub(start)?.saturating_add(1);
+    if used >= PORT_AUTOBUMP_TRIES {
+        return None;
+    }
+    current.checked_add(1)
+}
+
 /// 服务启动选项(main 解析命令行后传入)
 pub struct WebOptions {
     /// --backend <id>:启动时选定数据采集后端;必须命中可用列表
@@ -165,6 +190,11 @@ pub struct WebOptions {
     pub backend: Option<String>,
     /// HTTP 监听端口(端口即单实例互斥)
     pub port: u16,
+    /// 端口被占时向后连续试下一个(最多 [`PORT_AUTOBUMP_TRIES`] 个)。
+    /// **仅在调用方未显式指定 --port 时为 true**(main.rs 决定):显式指定
+    /// 端口是调用方与机器之间的契约,静默落到别的端口会让外部(脚本/书签)
+    /// 连到另一个实例,比启动失败更糟——所以显式指定时保持「占用即失败」。
+    pub port_autobump: bool,
     /// HTTP 监听地址:默认 127.0.0.1 仅本机;0.0.0.0 显式开放局域网/互联网
     /// (管理台无鉴权,SECURITY.md 如实说明)。指定具体网卡 IP 时按该 IP 绑定
     pub listen: std::net::IpAddr,
@@ -193,7 +223,8 @@ pub enum ServiceEvent {
 pub type OnEvent = std::sync::Arc<dyn Fn(ServiceEvent) + Send + Sync>;
 
 /// 纯服务模式(`--no-window`):调用线程建 tokio runtime 阻塞跑直到进程退出。
-/// bind 失败(端口被占 = 已有实例)返回 Err,由调用方决定退出码。
+/// bind 失败返回 Err,由调用方决定退出码;显式端口被占即失败,未显式指定
+/// 时默认端口被占会向后换端口(见 [`PORT_AUTOBUMP_TRIES`])。
 pub fn run(opts: WebOptions) -> anyhow::Result<()> {
     run_internal(opts, None)
 }
@@ -319,6 +350,13 @@ async fn serve(
         None => UpdateManager::official()?,
     };
     let desktop_mode = on_event.is_some();
+    // 单实例:端口即互斥。但「双击多开」(未显式 --port)时向后试几个端口,
+    // 让第二个实例落在 8687 而不是弹「已有实例」——见 WebOptions::port_autobump。
+    // 显式 --port(含更新重启的 handshake)保持占用即失败:端口是调用方与
+    // 机器之间的契约,静默漂走比启动失败更糟。
+    // 绑定提到装配之前:Shared.port(壳内「浏览器打开」目标)与就绪握手都必须
+    // 拿到**实际生效**端口(未显式 --port 时可能已从默认值漂到 8687)。
+    let (listener, served_port) = bind_listener(opts.listen, opts.port, opts.port_autobump).await?;
     // saved 的字段随后被逐个 move/partial move,先取出共享原子的初值
     let jlink_serial_init = saved.jlink_serial;
     let shared = Arc::new(Shared {
@@ -371,7 +409,7 @@ async fn serve(
         connect_install: Arc::new(TokioMutex::new(())),
         update,
         update_last_check_unix: AtomicU64::new(saved.update_last_check_unix),
-        port: opts.port,
+        port: served_port,
         listen: opts.listen,
     });
 
@@ -465,7 +503,6 @@ async fn serve(
         .route("/ws", get(ws_handler))
         .with_state(shared.clone());
 
-    let bind_addr = SocketAddr::new(opts.listen, opts.port);
     // 展示/WebView 加载地址:绑 0.0.0.0 时回环同样可达(全接口含 127.0.0.1),
     // 但 "http://0.0.0.0" 不是可访问 URL,归一成 127.0.0.1;绑具体网卡 IP 时
     // 回环未监听,只能用该 IP 访问
@@ -475,21 +512,18 @@ async fn serve(
         } else {
             opts.listen
         },
-        opts.port,
+        served_port,
     );
-    // 单实例:端口即互斥。bind 失败(AddrInUse)= 已有实例在跑,提示后交给
-    // 调用方以非零码退出,不再用 CreateMutexW 方案
-    let listener = match tokio::net::TcpListener::bind(bind_addr).await {
-        Ok(l) => l,
-        Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
-            anyhow::bail!("已有实例运行于 http://{addr}(端口即单实例互斥;如需重启请先关闭旧实例,或用 --port 换端口)")
-        }
-        Err(e) => {
-            return Err(anyhow::Error::new(e).context(format!("监听 {addr} 失败")));
-        }
-    };
+    // 端口漂移(默认端口被占自动换端口)要让用户看得见:控制台留一行
+    if served_port != opts.port {
+        println!(
+            "[mini-rtt-viewer] 端口 {} 已被占用,改用 http://{addr}",
+            opts.port
+        );
+    }
     println!("[mini-rtt-viewer] 管理台 http://{addr}");
-    // 就绪握手:gui 壳收到后才创建窗口/WebView(端口被占已在上面报错)
+    // 就绪握手:gui 壳收到后才创建窗口/WebView;Ready 携带实际生效地址,
+    // 壳内 WebView 据此加载正确端口(端口被占已在装配前报错)
     if let Some(cb) = &on_event {
         cb(ServiceEvent::Ready(addr));
     }
@@ -505,6 +539,58 @@ async fn serve(
     )
     .await?;
     Ok(())
+}
+
+/// 绑定监听端口,返回 (listener, 实际生效端口)。
+///
+/// `autobump=false`(显式 --port,含更新重启 handshake):被占即 Err,语义
+/// 与历史一致——端口是调用方与机器之间的契约,静默换端口会让脚本/书签连到
+/// 另一个实例。
+///
+/// `autobump=true`(双击默认端口启动):从 `start` 向后至多
+/// [`PORT_AUTOBUMP_TRIES`] 个端口逐个 bind,成功即用(双击多开落在 8687、
+/// 8688…);试满仍全被占才按「已有实例」报错。只对 AddrInUse 换端口,其他
+/// bind 错误(权限/地址非法)立即失败,不掩盖真实故障。
+async fn bind_listener(
+    listen: std::net::IpAddr,
+    start: u16,
+    autobump: bool,
+) -> anyhow::Result<(tokio::net::TcpListener, u16)> {
+    let mut port = start;
+    loop {
+        let bind_addr = SocketAddr::new(listen, port);
+        match tokio::net::TcpListener::bind(bind_addr).await {
+            Ok(listener) => return Ok((listener, port)),
+            Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
+                // 展示地址按「绑 0.0.0.0 时给回环」的口径,与 serve 内一致
+                let shown = |p: u16| {
+                    SocketAddr::new(
+                        if listen.is_unspecified() {
+                            std::net::IpAddr::from([127, 0, 0, 1])
+                        } else {
+                            listen
+                        },
+                        p,
+                    )
+                };
+                match next_port_candidate(autobump, start, port) {
+                    Some(next) => port = next,
+                    None if autobump => anyhow::bail!(
+                        "已有实例运行,且 http://{} 起连续 {PORT_AUTOBUMP_TRIES} 个端口均被占用(如需指定端口请用 --port <n>)",
+                        shown(start)
+                    ),
+                    None => anyhow::bail!(
+                        "已有实例运行于 http://{}(端口即单实例互斥;如需重启请先关闭旧实例,或用 --port 换端口)",
+                        shown(port)
+                    ),
+                }
+            }
+            Err(e) => {
+                let shown = SocketAddr::new(listen, port);
+                return Err(anyhow::Error::new(e).context(format!("监听 {shown} 失败")));
+            }
+        }
+    }
 }
 
 fn should_run_automatic_update_check(qa_backend: bool, qa_update_fixture: bool) -> bool {
@@ -537,6 +623,43 @@ mod tests {
         assert!(!should_run_automatic_update_check(true, false));
         assert!(should_run_automatic_update_check(true, true));
         assert!(should_run_automatic_update_check(false, false));
+    }
+
+    #[test]
+    fn explicit_port_never_bumps() {
+        // 显式 --port:占用即失败,任何 current 都不得给候选端口
+        for current in [1u16, 8686, 8687, 65534] {
+            assert_eq!(next_port_candidate(false, 8686, current), None);
+        }
+    }
+
+    #[test]
+    fn default_port_bumps_forward_and_stops_at_tries() {
+        // 未显式 --port:从 8686 起含自身共 PORT_AUTOBUMP_TRIES 个(8686..=8695)
+        let mut port = 8686;
+        let mut tried = vec![port];
+        while let Some(next) = next_port_candidate(true, 8686, port) {
+            port = next;
+            tried.push(port);
+        }
+        assert_eq!(tried.len(), PORT_AUTOBUMP_TRIES as usize);
+        assert_eq!(*tried.first().unwrap(), 8686);
+        assert_eq!(*tried.last().unwrap(), 8686 + PORT_AUTOBUMP_TRIES - 1);
+    }
+
+    #[test]
+    fn bump_never_wraps_past_u16_max() {
+        // 起始端口贴到 u16 上界:不绕回 0(0 会被 OS 分配随机端口)
+        assert_eq!(next_port_candidate(true, 65534, 65534), Some(65535));
+        assert_eq!(next_port_candidate(true, 65534, 65535), None);
+        assert_eq!(next_port_candidate(true, 65535, 65535), None);
+    }
+
+    #[test]
+    fn bump_rejects_current_below_start_without_underflow() {
+        // current < start 说明状态被外力搅乱:宁可不给候选,也不 panic/回绕
+        assert_eq!(next_port_candidate(true, 8686, 8685), None);
+        assert_eq!(next_port_candidate(true, 8686, 0), None);
     }
 
     #[test]

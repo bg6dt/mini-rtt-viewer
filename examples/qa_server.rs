@@ -304,6 +304,9 @@ fn main() {
     let options = WebOptions {
         backend: Some("qa".into()),
         port,
+        // QA 固定端口(18099)是黑盒纪律:被占必须立刻失败,绝不漂到别的
+        // 端口让测试连错实例(与正式 --port 显式指定的语义一致)
+        port_autobump: false,
         listen,
         open_browser: false,
         update_manager: qa_update_manager(),

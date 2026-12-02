@@ -14,7 +14,12 @@ UI/CLI/注册表。**旧 Slint 前端已退役**,
 **架构与数据流**(模块树唯一真源 `src/lib.rs`,bin/examples 一律
 `use mini_rtt_viewer::…`):
 - `main.rs` 只做 CLI 装配:`--backend/--port/--listen/--no-window/--no-tray`
-  → `web::run`(纯服务)或 `gui::run_gui`(桌面壳)
+  → `web::run`(纯服务)或 `gui::run_gui`(桌面壳)。**端口多开**
+  (2026-12-02):未显式 `--port` 时默认端口被占自动向后试至多
+  `web::PORT_AUTOBUMP_TRIES`(10)个(8686→8695),显式 `--port` 与更新重启
+  handshake 一律「占用即失败」;实际生效端口经就绪握手回传,`Shared.port`
+  必须存**生效**值(壳内「浏览器打开」与 `/api/addr` 同源),`gui.rs` 重启
+  参数取 `addr.port()`,自动换端口逻辑只在 `web.rs web::bind_listener`
 - `backend.rs`(缝,2026-09-28 新增):`RttBackend` trait + `Host`(Shared
   实现的最窄状态面)+ `SessionHandle` + 协议类型 `WorkerMsg/WorkerCmd/
   WorkerHandle/DeviceInfo/APP_SHUTDOWN` + 注册表 `backend_by_id`;

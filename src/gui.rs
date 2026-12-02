@@ -65,7 +65,11 @@ const ID_QUIT: &str = "quit";
 const READY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 
 pub fn run_gui(opts: WebOptions, no_tray: bool) -> Result<(), String> {
-    let restart_port = opts.port;
+    // --listen 保持调用方原值(重启要延续「开放局域网」语义,不能跟随就绪
+    // 地址被归一后的 127.0.0.1);端口则必须取**实际生效**值 —— 未显式
+    // --port 时默认端口可能已被占用而自动漂移(见 web::PORT_AUTOBUMP_TRIES),
+    // 用请求端口重启会落到一个没人监听的地址。故 restart_port 在就绪握手后
+    // 才绑定(见下方 addr 处理)。
     let restart_listen = opts.listen;
     // 事件循环必须建在主线程(Win32);build 需要 &mut
     let mut loop_builder = tao::event_loop::EventLoopBuilder::<UserEvent>::with_user_event();
@@ -99,6 +103,9 @@ pub fn run_gui(opts: WebOptions, no_tray: bool) -> Result<(), String> {
             return Err(e);
         }
     };
+    // 就绪地址即实际生效端口(未显式 --port 时可能已从默认值漂移):重启参数
+    // 必须跟随,否则更新重启会落到未被监听的端口。
+    let restart_port = addr.port();
 
     // —— 主窗口:WebView 内嵌现有管理台 ——
     let window = WindowBuilder::new()

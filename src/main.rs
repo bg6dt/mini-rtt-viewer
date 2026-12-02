@@ -20,7 +20,9 @@ mini-rtt-viewer — J-Link RTT 查看器(Rust 数据层 + 内嵌 Web 管理台)
 选项:
   --backend <id> 启动时选定数据采集后端(当前支持 jlink;缺省读偏好文件,
                 非法值忽略回落)
-  --port <n>    HTTP 监听端口(默认 8686;端口即单实例互斥)
+  --port <n>    HTTP 监听端口(默认 8686)。显式指定即固定:被占用则报错退出;
+                不指定时,若 8686 已被占用(例如再次双击多开),自动向后
+                试到 8695,成功后管理台地址与实际端口见控制台输出
   --listen <ip> HTTP 监听地址(默认 127.0.0.1 仅本机;0.0.0.0 开放局域网/互联网,
                 管理台无鉴权,仅建议可信网络使用)
   --no-window   纯服务模式:不开窗口与托盘,只跑本机服务(自动化/脚本场景)
@@ -34,6 +36,8 @@ mini-rtt-viewer — J-Link RTT 查看器(Rust 数据层 + 内嵌 Web 管理台)
 struct ParsedArgs {
     backend: Option<String>,
     port: u16,
+    /// 是否显式给了 --port(决定端口被占时是否自动换端口:未显式给才换)
+    port_explicit: bool,
     listen: IpAddr,
     no_window: bool,
     no_tray: bool,
@@ -44,6 +48,7 @@ fn parse_args(args: &[String]) -> Result<ParsedArgs, String> {
     let mut parsed = ParsedArgs {
         backend: None,
         port: 8686,
+        port_explicit: false,
         listen: IpAddr::from([127, 0, 0, 1]),
         no_window: false,
         no_tray: false,
@@ -76,6 +81,7 @@ fn parse_args(args: &[String]) -> Result<ParsedArgs, String> {
                     return Err("--port 需要 1-65535(0 会绑定随机端口)".into());
                 }
                 parsed.port = v;
+                parsed.port_explicit = true;
                 i += 1;
             }
             "--listen" => {
@@ -162,6 +168,11 @@ fn main() {
     let opts = WebOptions {
         backend: parsed.backend,
         port: parsed.port,
+        // 双击多开:未显式 --port 时默认端口被占就向后换端口;显式 --port 与
+        // 更新重启的 handshake 一律保持「占用即失败」(端口是调用方契约)。
+        // 更新重启必须显式带 --port(见 gui::restart_arguments),否则接管
+        // 进程会把「旧进程仍占着端口」误判成可退让,漂到下一个端口。
+        port_autobump: !parsed.port_explicit,
         listen: parsed.listen,
         // 窗口模式由 WebView 承载界面、托盘菜单按需开浏览器;纯服务面向自动化,
         // 都不自动弹浏览器(RTT_WEB_NO_BROWSER 环境变量语义保留给 open_browser=true 的调用方)
@@ -212,5 +223,20 @@ mod tests {
             );
         }
         assert!(parse_args(&["--update-wait-pid".into()]).is_err());
+    }
+
+    #[test]
+    fn port_explicit_only_when_flag_given() {
+        // 未给 --port(双击场景)= 允许自动换端口;给了 = 固定,占用即失败
+        assert!(!parse_args(&[]).unwrap().port_explicit);
+        assert!(!parse_args(&["--no-window".into()]).unwrap().port_explicit);
+        assert!(parse_args(&["--port".into(), "8686".into()])
+            .unwrap()
+            .port_explicit);
+        // 与默认值相同的显式端口也算显式:用户写了就按用户写的办
+        assert!(parse_args(&["--port".into(), "8686".into()])
+            .unwrap()
+            .port_explicit);
+        assert_eq!(parse_args(&[]).unwrap().port, 8686);
     }
 }

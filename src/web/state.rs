@@ -79,7 +79,9 @@ pub(crate) struct Shared {
     /// 上次成功连接的参数(reset reconnect 的重连来源;/api/connect 成功时
     /// 刷新,启动时从偏好底版恢复)
     pub(crate) last_connect: Mutex<Option<ConnectParams>>,
-    /// 服务监听端口(壳内前端「浏览器打开」按钮经 /api/open-browser 复用)
+    /// 服务监听端口(**实际生效**值:未显式 --port 时默认端口被占会向后漂移;
+    /// 壳内前端「浏览器打开」按钮经 /api/open-browser 复用此值,必须反映真实
+    /// 监听端口而非请求端口)
     pub(crate) port: u16,
     /// 服务监听地址(FR-28 /api/addr 据此判断局域网地址是否对外可达)
     pub(crate) listen: std::net::IpAddr,
